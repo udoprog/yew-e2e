@@ -175,15 +175,14 @@ cargo test -p app-e2e -- --last-session    # what did not pass last time
 [`Config::timeout`]: https://docs.rs/yew-e2e/0.2.6/yew_e2e/struct.Config.html#method.timeout
 [`dist()`]: https://docs.rs/yew-e2e/latest/yew_e2e/fn.dist.html
 [`examples/static_page.rs`]: https://github.com/udoprog/yew-e2e/blob/main/examples/static_page.rs
+[`Fixture::prepare`]: https://docs.rs/yew-e2e/0.2.6/yew_e2e/trait.Fixture.html#method.prepare
 [`Fixture`]: https://docs.rs/yew-e2e/0.2.6/yew_e2e/trait.Fixture.html
 [`Frontend::None`]: https://docs.rs/yew-e2e/0.2.6/yew_e2e/enum.Frontend.html#variant.None
 [`Frontend::Trunk(dir)`]: https://docs.rs/yew-e2e/0.2.6/yew_e2e/enum.Frontend.html#variant.Trunk
 [`Frontend::Trug(dir)`]: https://docs.rs/yew-e2e/0.2.6/yew_e2e/enum.Frontend.html#variant.Trug
 [`harness!`]: https://docs.rs/yew-e2e/0.2.6/yew_e2e/macro.harness.html
 [`TestDriver::snapshot`]: https://docs.rs/yew-e2e/latest/yew_e2e/struct.TestDriver.html#method.snapshot
-[`TestDriver`]: https://docs.rs/yew-e2e/latest/yew_e2e/struct.TestDriver.html
+[`TestDriver`]: https://docs.rs/yew-e2e/0.2.6/yew_e2e/struct.TestDriver.html
 [Trunk]: https://trunkrs.dev
 [trug]: https://github.com/udoprog/trug
 [Yew]: https://yew.rs
-
-[`Fixture::prepare`]: https://docs.rs/yew-e2e/0.2.6/yew_e2e/trait.Fixture.html#method.prepare

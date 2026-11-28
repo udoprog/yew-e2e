@@ -178,7 +178,7 @@
 //! [`Frontend::Trug(dir)`]: crate::Frontend::Trug
 //! [`harness!`]: crate::harness!
 //! [`TestDriver::snapshot`]: https://docs.rs/yew-e2e/latest/yew_e2e/struct.TestDriver.html#method.snapshot
-//! [`TestDriver`]: https://docs.rs/yew-e2e/latest/yew_e2e/struct.TestDriver.html
+//! [`TestDriver`]: crate::TestDriver
 //! [Trunk]: https://trunkrs.dev
 //! [trug]: https://github.com/udoprog/trug
 //! [Yew]: https://yew.rs
