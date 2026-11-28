@@ -170,14 +170,14 @@
 //! [`Config::lock_name`]: crate::Config::lock_name
 //! [`Config::sessions_dir`]: crate::Config::sessions_dir
 //! [`Config::timeout`]: crate::Config::timeout
-//! [`dist()`]: https://docs.rs/yew-e2e/latest/yew_e2e/fn.dist.html
+//! [`dist()`]: crate::dist
 //! [`examples/static_page.rs`]: https://github.com/udoprog/yew-e2e/blob/main/examples/static_page.rs
 //! [`Fixture`]: crate::Fixture
 //! [`Frontend::None`]: crate::Frontend::None
 //! [`Frontend::Trunk(dir)`]: crate::Frontend::Trunk
 //! [`Frontend::Trug(dir)`]: crate::Frontend::Trug
 //! [`harness!`]: crate::harness!
-//! [`TestDriver::snapshot`]: https://docs.rs/yew-e2e/latest/yew_e2e/struct.TestDriver.html#method.snapshot
+//! [`TestDriver::snapshot`]: crate::TestDriver::snapshot
 //! [`TestDriver`]: crate::TestDriver
 //! [Trunk]: https://trunkrs.dev
 //! [trug]: https://github.com/udoprog/trug
