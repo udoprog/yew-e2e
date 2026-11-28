@@ -33,6 +33,15 @@ static TIMINGS: OnceLock<bool> = OnceLock::new();
 /// Which browser this run drives, decided once for the same reason.
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 
+/// The machine-wide budget each browser takes a slot from; `None` inside is
+/// no limit, and unset (the crate's own tests) is none either.
+static BUDGET: OnceLock<Option<crate::budget::Budget>> = OnceLock::new();
+
+/// The budget a browser opened by this run takes its slot from, if any.
+pub(crate) fn budget() -> Option<&'static crate::budget::Budget> {
+    BUDGET.get().and_then(Option::as_ref)
+}
+
 /// Whether this run shows the browser.
 pub(crate) fn headed() -> bool {
     match HEADED.get() {
@@ -191,7 +200,8 @@ impl<F: Fixture> Suite<F> {
                  --browser overrides, E2E_INCLUDE_IGNORED, which --include-ignored \
                  overrides, E2E_TIMINGS, which --timings overrides, E2E_DIST to serve a frontend that is already built \
                  rather than building one, E2E_THEME, E2E_MOTION and E2E_SCALE for what \
-                 the browser reports, E2E_SHOTS for where snapshots go, and the usual \
+                 the browser reports, E2E_SHOTS for where snapshots go, \
+                 E2E_MAX_BROWSERS, which --max-browsers overrides, and the usual \
                  RUST_LOG.",
                 self.config.about
             ))
@@ -345,7 +355,30 @@ impl<F: Fixture> Suite<F> {
             std::env::var_os("E2E_TIMINGS").as_deref(),
         ));
         _ = ENGINE.set(engine);
+
+        let max_browsers = crate::budget::size(
+            options.max_browsers,
+            std::env::var("E2E_MAX_BROWSERS").ok().as_deref(),
+            engine,
+        )?;
+        _ = BUDGET.set(max_browsers.map(|size| crate::budget::Budget {
+            directory: crate::budget::directory(),
+            size,
+            wait: match options.max_browsers_wait {
+                0 => None,
+                seconds => Some(Duration::from_secs(u64::from(seconds))),
+            },
+        }));
         F::init_tracing();
+
+        match budget() {
+            Some(budget) => tracing::info!(
+                "At most {} browsers across every run on this machine, slots in {}",
+                budget.size,
+                budget.directory.display()
+            ),
+            None => tracing::info!("No machine-wide browser budget"),
+        }
 
         let driver = engine.provision()?;
         tracing::info!("Driving {engine} with {}", driver.display());
@@ -453,6 +486,15 @@ async fn drive<F: Fixture>(
                 cancel.stop();
             }
         }
+    }
+
+    // A worker that found no browser slot left its test for the others; if
+    // they ran everything after all, that is worth saying but not a failure.
+    if queue.borrow().is_empty()
+        && let Some(error) =
+            gave_up.take_if(|error| error.downcast_ref::<crate::budget::Exhausted>().is_some())
+    {
+        report.borrow_mut().warn(error);
     }
 
     let Report {
@@ -814,6 +856,20 @@ async fn worker_with<F: Fixture, B: Seat, O: std::future::Future<Output = Result
                     () = stopped => None,
                 } {
                     Some(Ok(browser)) => (browser, None),
+                    // No slot came free in the machine's budget: every test
+                    // left would wait as long again, so this worker stops and
+                    // leaves this one not run for --last-session to pick up.
+                    Some(Err(error))
+                        if error.downcast_ref::<crate::budget::Exhausted>().is_some() =>
+                    {
+                        queue.borrow_mut().push_front(Test {
+                            name,
+                            start,
+                            setup,
+                            ignored: None,
+                        });
+                        return Err(error);
+                    }
                     Some(Err(error)) => {
                         report.borrow_mut().record(
                             name,
@@ -1036,6 +1092,46 @@ mod lifecycle_tests {
                 .iter()
                 .all(|(_, error)| error.to_string().contains("startup-original-marker"))
         );
+    }
+
+    /// **No browser slot coming free stops the worker** rather than failing
+    /// each test left in turn after the same wait: the test it was opening
+    /// for goes back to the front of the queue, not run.
+    #[tokio::test]
+    async fn an_exhausted_budget_stops_the_worker_and_leaves_its_test_queued() {
+        let queue = queue();
+        let report = report();
+        let attempts = Cell::new(0);
+        let error = worker_with(
+            queue.clone(),
+            report.clone(),
+            Rc::new(Cancel::default()),
+            Duration::ZERO,
+            None,
+            || {
+                attempts.set(attempts.get() + 1);
+                async {
+                    Err::<Stand, _>(
+                        anyhow::Error::new(crate::budget::Exhausted).context("slot-marker"),
+                    )
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("slot-marker"), "{error:?}");
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(
+            queue
+                .borrow()
+                .iter()
+                .map(|test| &test.name[..])
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        let report = report.borrow();
+        assert_eq!(report.session.counts(), (0, 0, 2));
+        assert!(report.failures.is_empty());
     }
 
     /// A browser that dies after the last test it passed must not take the
@@ -1921,6 +2017,17 @@ struct Options {
         value_parser = clap::value_parser!(u16).range(1..),
     )]
     parallel: u16,
+
+    /// How many browsers every yew-e2e run on this machine may have open at
+    /// once between them. Zero is no limit. Defaults to E2E_MAX_BROWSERS,
+    /// else the memory available over what one browser is budgeted at.
+    #[arg(long, value_name = "N")]
+    max_browsers: Option<u16>,
+
+    /// How long opening a browser waits for a slot under --max-browsers.
+    /// Zero waits for ever.
+    #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_LOCK_WAIT)]
+    max_browsers_wait: u16,
 
     #[arg(long)]
     headed: bool,

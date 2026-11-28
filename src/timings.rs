@@ -26,6 +26,8 @@ tokio::task_local! {
 /// One part of running a test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
+    /// Waiting for a slot in the machine-wide browser budget.
+    BrowserSlot,
     /// Starting the WebDriver server, on the test that opened a browser.
     DriverSpawn,
     /// Creating the WebDriver session, on the test that opened a browser.
@@ -49,6 +51,7 @@ pub(crate) enum Phase {
 impl Phase {
     fn label(self) -> &'static str {
         match self {
+            Phase::BrowserSlot => "slot",
             Phase::DriverSpawn => "driver",
             Phase::SessionCreate => "session",
             Phase::FixtureStart => "fixture start",

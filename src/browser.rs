@@ -82,20 +82,32 @@ pub(crate) struct Browser {
     pub(crate) driver: TestDriver,
     /// [`driver::oom_kills`] when the browser opened.
     pub(crate) oom_kills: Option<u64>,
+    /// Its slot in the machine-wide budget, given back once everything above
+    /// has dropped: fields drop in order, so this stays last.
+    pub(crate) slot: Option<crate::budget::Slot>,
 }
 
 impl Browser {
     /// Start a WebDriver server and the one browser it drives.
+    ///
+    /// It first takes a slot in the machine-wide budget, if the run has one,
+    /// and the startup deadline only starts once it has.
     pub(crate) async fn open() -> Result<Self> {
+        let slot = match crate::harness::budget() {
+            Some(budget) => Some(phase(Phase::BrowserSlot, budget.acquire()).await?),
+            None => None,
+        };
         let engine = crate::harness::engine();
         let deadline = time::Instant::now() + STARTUP_TIMEOUT;
         let caps = engine.capabilities(crate::harness::headed())?;
         let webdriver = phase(Phase::DriverSpawn, Driver::new(engine, deadline)).await?;
-        phase(
+        let mut browser = phase(
             Phase::SessionCreate,
             Self::connect(webdriver, caps, deadline),
         )
-        .await
+        .await?;
+        browser.slot = slot;
+        Ok(browser)
     }
 
     pub(crate) async fn connect(
@@ -161,6 +173,7 @@ impl Browser {
         Ok(Self {
             webdriver,
             oom_kills: driver::oom_kills(),
+            slot: None,
             driver: TestDriver {
                 inner: driver,
                 wait_timeout: WAIT_TIMEOUT,

@@ -19,6 +19,7 @@
 //!   from `E2E_DIST` when it is already built.
 //! * A record of every run, so `--last-session` runs only what did not pass.
 //! * One run at a time per build directory (`--lock`).
+//! * One budget of open browsers shared by every run on the machine (`--max-browsers`).
 //! * Waits that say what they were waiting for when they give up, and a report of
 //!   what the page was doing when it never came up.
 //!
@@ -150,6 +151,8 @@
 //! | `--grace SECONDS` | How long a running test is given to finish after Ctrl-C or SIGTERM. |
 //! | `--lock target\|project\|none` | Which other runs this one waits for: those in the same build directory (the default), every worktree of the Git project, or none. |
 //! | `--lock-wait SECONDS` | How long to wait for that lock. |
+//! | `--max-browsers N` | How many browsers every yew-e2e run of this user on the machine may have open at once between them; 0 is no limit. Defaults to the memory available when the run starts over about 1 GiB a Firefox or 512 MiB a Chrome, at least 1 (4 where that cannot be read, off Linux). Runs only share a budget as far as they agree on its size. |
+//! | `--max-browsers-wait SECONDS` | How long opening a browser waits for a slot in that budget before the run stops, leaving what is left not run. Defaults to 300; 0 waits for ever. |
 //!
 //! | Variable | |
 //! |---|---|
@@ -162,6 +165,7 @@
 //! | `E2E_MOTION` | `reduce` or `normal`, for the motion preference the browser reports (Firefox). |
 //! | `E2E_SCALE` | The device pixel ratio the browser reports. |
 //! | `E2E_SHOTS` | Where [`TestDriver::snapshot`] writes; relative to `target/e2e-shots`. |
+//! | `E2E_MAX_BROWSERS` | As `--max-browsers`. Slots are lock files in `$XDG_RUNTIME_DIR/yew-e2e`, else `yew-e2e-<uid>` in the temporary directory. |
 //!
 //! [`Config::lock_name`]: https://docs.rs/yew-e2e/latest/yew_e2e/struct.Config.html#method.lock_name
 //! [`Config::sessions_dir`]: https://docs.rs/yew-e2e/latest/yew_e2e/struct.Config.html#method.sessions_dir
@@ -189,6 +193,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 
 mod browser;
+mod budget;
 mod dist;
 mod driver;
 mod element;
