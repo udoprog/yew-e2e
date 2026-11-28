@@ -38,6 +38,19 @@ mod browser_death {
         assert_eq!(browser_death(&error), Some("error sending request"));
     }
 
+    /// What geckodriver answers the first command after Firefox, or the
+    /// content process it was talking to, was killed.
+    #[test]
+    fn a_killed_firefox_is_a_death() {
+        let error = anyhow::anyhow!("unknown error: Failed to decode response from marionette")
+            .context("reading the title");
+
+        assert_eq!(
+            browser_death(&error),
+            Some("failed to decode response from marionette")
+        );
+    }
+
     #[test]
     fn anything_else_stays_an_ordinary_failure() {
         for said in [
@@ -307,5 +320,58 @@ mod drag_nudge {
             assert!(nudge.abs() <= offset.abs());
             assert_eq!(nudge.signum(), offset.signum());
         }
+    }
+}
+
+#[cfg(test)]
+mod killed {
+    use crate::browser::killed;
+    use crate::driver::{oom_kill_count, unified_cgroup};
+
+    #[test]
+    fn an_oom_kill_while_the_browser_was_open_says_out_of_memory() {
+        assert_eq!(
+            killed("geckodriver", None, Some(2), Some(3)),
+            ": browser process killed (signal 9), likely out of memory; the kernel's \
+             OOM killer killed 1 process in this run's cgroup while it was open"
+        );
+        assert!(killed("geckodriver", None, Some(0), Some(4)).contains("killed 4 processes"));
+    }
+
+    #[test]
+    fn a_driver_killed_by_sigkill_or_sigabrt_says_out_of_memory() {
+        assert_eq!(
+            killed("chromedriver", Some(9), Some(0), Some(0)),
+            ": chromedriver process killed (signal 9), likely out of memory"
+        );
+        assert_eq!(
+            killed("geckodriver", Some(6), None, None),
+            ": geckodriver process killed (signal 6), likely out of memory"
+        );
+        assert_eq!(
+            killed("geckodriver", Some(15), None, None),
+            ": geckodriver process killed (signal 15)"
+        );
+    }
+
+    #[test]
+    fn nothing_saying_it_was_killed_adds_nothing() {
+        assert_eq!(killed("geckodriver", None, Some(1), Some(1)), "");
+        assert_eq!(killed("geckodriver", None, None, Some(5)), "");
+        assert_eq!(killed("geckodriver", None, None, None), "");
+    }
+
+    #[test]
+    fn the_unified_cgroup_and_its_oom_kills_are_read() {
+        assert_eq!(
+            unified_cgroup("1:net_cls:/\n0::/user.slice/app.slice/run.service\n"),
+            Some("/user.slice/app.slice/run.service")
+        );
+        assert_eq!(unified_cgroup("1:name=systemd:/x\n"), None);
+        assert_eq!(
+            oom_kill_count("low 0\nhigh 0\nmax 0\noom 1\noom_kill 7\noom_group_kill 0\n"),
+            Some(7)
+        );
+        assert_eq!(oom_kill_count("oom_group_kill 3\n"), None);
     }
 }

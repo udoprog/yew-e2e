@@ -12,6 +12,19 @@ use thirtyfour::common::capabilities::firefox::FirefoxPreferences;
 use thirtyfour::prelude::*;
 use tokio::time::{Instant, timeout};
 
+/// The Firefox processes a test has no use for, each turned off by its
+/// preference; with `dom.ipc.processCount` at 1 alongside, a headless
+/// instance runs as 9 processes rather than 15. Over `cargo test --test api`
+/// at `-j2` its peak proportional set size fell from about 750 MB to 640 MB,
+/// each half of the change accounting for about half of that; turning
+/// Fission off as well saved nothing more.
+const FIREFOX_PROCESSES_OFF: [&str; 4] = [
+    "dom.ipc.processPrelaunch.enabled",
+    "network.process.enabled",
+    "layers.gpu-process.enabled",
+    "extensions.webextensions.remote",
+];
+
 pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const REAP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -68,6 +81,36 @@ impl OwnedProcess {
         stopped?;
         reaped?;
         Ok(())
+    }
+}
+
+impl OwnedProcess {
+    /// The signal the driver process ended by, without reaping it: only
+    /// [`OwnedProcess::reap`] may, so its group is forgotten first.
+    #[cfg(target_os = "linux")]
+    fn killed_by(&self) -> Option<i32> {
+        let pid = libc::id_t::try_from(self.child.id()?).ok()?;
+        // SAFETY: an all-zero siginfo_t is a valid value for waitid to fill.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: WNOWAIT leaves the child waitable; WNOHANG never blocks.
+        let peeked = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        // SAFETY: waitid succeeded, so the SIGCHLD fields are the ones set;
+        // a zero pid means the child has not changed state.
+        let (exited, status) = unsafe { (info.si_pid(), info.si_status()) };
+        let killed = info.si_code == libc::CLD_KILLED || info.si_code == libc::CLD_DUMPED;
+        (peeked == 0 && exited != 0 && killed).then_some(status)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn killed_by(&self) -> Option<i32> {
+        None
     }
 }
 
@@ -187,19 +230,21 @@ impl Engine {
                     caps.add_arg("--headless")?;
                 }
 
-                if dark.is_some() || reduced_motion.is_some() || scale.is_some() {
-                    let mut prefs = FirefoxPreferences::new();
-                    if let Some(dark) = dark {
-                        prefs.set("ui.systemUsesDarkTheme", i64::from(dark))?;
-                    }
-                    if let Some(reduced) = reduced_motion {
-                        prefs.set("ui.prefersReducedMotion", i64::from(reduced))?;
-                    }
-                    if let Some(scale) = scale {
-                        prefs.set("layout.css.devPixelsPerPx", scale.to_string())?;
-                    }
-                    caps.set_preferences(prefs)?;
+                let mut prefs = FirefoxPreferences::new();
+                prefs.set("dom.ipc.processCount", 1)?;
+                for name in FIREFOX_PROCESSES_OFF {
+                    prefs.set(name, false)?;
                 }
+                if let Some(dark) = dark {
+                    prefs.set("ui.systemUsesDarkTheme", i64::from(dark))?;
+                }
+                if let Some(reduced) = reduced_motion {
+                    prefs.set("ui.prefersReducedMotion", i64::from(reduced))?;
+                }
+                if let Some(scale) = scale {
+                    prefs.set("layout.css.devPixelsPerPx", scale.to_string())?;
+                }
+                caps.set_preferences(prefs)?;
 
                 Ok(caps.into())
             }
@@ -545,6 +590,11 @@ impl Driver {
         result.with_context(|| format!("browser {stage}: {}", self.diagnostics()))
     }
 
+    /// The signal the driver process was killed by, once it has been.
+    pub(crate) fn killed_by(&self) -> Option<i32> {
+        self.process.killed_by()
+    }
+
     pub(crate) async fn terminate(&mut self) -> Result<()> {
         self.process.reap().await
     }
@@ -684,12 +734,11 @@ mod tests {
         let caps = Engine::Firefox
             .with_preferences(false, None, None, None)
             .unwrap();
-        assert!(
-            caps.get("moz:firefoxOptions")
-                .unwrap()
-                .get("prefs")
-                .is_none()
-        );
+        let prefs = &caps.get("moz:firefoxOptions").unwrap()["prefs"];
+        assert!(prefs.get("ui.systemUsesDarkTheme").is_none());
+        assert!(prefs.get("ui.prefersReducedMotion").is_none());
+        assert_eq!(prefs["dom.ipc.processCount"], 1);
+        assert_eq!(prefs["network.process.enabled"], false);
         assert!(
             Engine::Chrome
                 .with_preferences(false, None, None, None)
@@ -852,6 +901,41 @@ mod tests {
 pub(crate) mod lifecycle_tests {
     use super::*;
     use tokio::process::Command;
+
+    /// A driver the kernel killed says by which signal, and saying so leaves
+    /// it for `reap` to collect; one still running says nothing.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_killed_driver_says_its_signal_and_is_still_reaped() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "kill -KILL $$"]);
+        let mut killed = OwnedProcess::spawn(&mut command).unwrap();
+        let signal = timeout(STARTUP_TIMEOUT, async {
+            loop {
+                if let Some(signal) = killed.killed_by() {
+                    break signal;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(signal, libc::SIGKILL);
+        assert_eq!(killed.killed_by(), Some(libc::SIGKILL), "peeking reaped it");
+        killed.reap().await.unwrap();
+
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        let mut running = OwnedProcess::spawn(&mut command).unwrap();
+        assert_eq!(running.killed_by(), None);
+        running.reap().await.unwrap();
+
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 3"]);
+        let mut exited = OwnedProcess::spawn(&mut command).unwrap();
+        exited.child.wait().await.unwrap();
+        assert_eq!(exited.killed_by(), None, "an exit is not a kill");
+    }
 
     pub(crate) async fn fake(address: SocketAddr) -> (Driver, i32) {
         let mut command = Command::new("sh");
@@ -1150,4 +1234,36 @@ pub(crate) mod lifecycle_tests {
                 .is_none()
         );
     }
+}
+
+/// How many processes the kernel's OOM killer has killed in this process's
+/// cgroup and below, where cgroup v2 says (Linux); `None` elsewhere. A browser
+/// shares the runner's cgroup, and the driver never says why its browser
+/// vanished, so a count that rose while a browser was open is how a death is
+/// told apart from an out-of-memory kill.
+pub(crate) fn oom_kills() -> Option<u64> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = unified_cgroup(&cgroup)?;
+    let events = std::fs::read_to_string(format!("/sys/fs/cgroup{path}/memory.events")).ok()?;
+    oom_kill_count(&events)
+}
+
+/// The cgroup v2 path in `/proc/self/cgroup`, the `0::` line.
+pub(crate) fn unified_cgroup(cgroup: &str) -> Option<&str> {
+    cgroup
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .filter(|path| path.starts_with('/'))
+}
+
+/// The `oom_kill` count in a `memory.events` file.
+pub(crate) fn oom_kill_count(events: &str) -> Option<u64> {
+    events.lines().find_map(|line| {
+        let (key, value) = line.split_once(' ')?;
+        (key == "oom_kill").then(|| value.trim().parse().ok())?
+    })
 }

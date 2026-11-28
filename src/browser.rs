@@ -80,6 +80,8 @@ impl Holding {
 pub(crate) struct Browser {
     pub(crate) webdriver: Driver,
     pub(crate) driver: TestDriver,
+    /// [`driver::oom_kills`] when the browser opened.
+    pub(crate) oom_kills: Option<u64>,
 }
 
 impl Browser {
@@ -158,6 +160,7 @@ impl Browser {
 
         Ok(Self {
             webdriver,
+            oom_kills: driver::oom_kills(),
             driver: TestDriver {
                 inner: driver,
                 wait_timeout: WAIT_TIMEOUT,
@@ -262,7 +265,9 @@ pub(crate) const WINDOW: (u32, u32) = (1600, 1000);
 /// WebDriver protocol's own answer to a command for a session that is gone,
 /// and `session id is invalid` is thirtyfour's wrapper over it; the page
 /// crash and the terminated session are the two ways the session dies without
-/// a command naming it; the last two are this side of the connection - the
+/// a command naming it; marionette's undecodable response is how geckodriver
+/// answers the first command after Firefox, or the content process it was
+/// talking to, was killed; the last two are this side of the connection - the
 /// runner's own answer when the driver process has ended, and what the HTTP
 /// client answers once that driver cannot be reached. Anything else an error
 /// can say stays an ordinary failure, because a session death is the one
@@ -273,6 +278,7 @@ const SESSION_DEATH: &[&str] = &[
     "session deleted because of page crash",
     "session terminated",
     "the webdriver server's output ended",
+    "failed to decode response from marionette",
     "error sending request",
 ];
 
@@ -301,11 +307,53 @@ pub(crate) fn browser_death(error: &anyhow::Error) -> Option<&'static str> {
 /// becomes two wrong tests.
 fn went_away(browser: &Browser, mark: &str) -> anyhow::Error {
     let name = browser.webdriver.engine().driver();
+    let killed = killed(
+        name,
+        browser.webdriver.killed_by(),
+        browser.oom_kills,
+        driver::oom_kills(),
+    );
 
     anyhow!(
-        "the browser went away ({mark}); {name} last said: {}",
+        "the browser went away ({mark}){killed}; {name} last said: {}",
         driver_said(browser)
     )
+}
+
+/// Why a browser went away, where something says it was killed: its driver
+/// ending by `signal`, or the kernel's OOM killer having killed in the run's
+/// cgroup between `before` and `after`. Empty when nothing says so.
+pub(crate) fn killed(
+    name: &str,
+    signal: Option<i32>,
+    before: Option<u64>,
+    after: Option<u64>,
+) -> String {
+    #[cfg(unix)]
+    const MEMORY_SIGNALS: [i32; 2] = [libc::SIGKILL, libc::SIGABRT];
+    #[cfg(not(unix))]
+    const MEMORY_SIGNALS: [i32; 2] = [9, 6];
+
+    let oom = match (before, after) {
+        (Some(before), Some(after)) if after > before => Some(after - before),
+        _ => None,
+    };
+
+    match (signal, oom) {
+        (_, Some(kills)) => {
+            let processes = if kills == 1 { "process" } else { "processes" };
+            format!(
+                ": browser process killed (signal {}), likely out of memory; the kernel's \
+                 OOM killer killed {kills} {processes} in this run's cgroup while it was open",
+                signal.unwrap_or(9)
+            )
+        }
+        (Some(signal), None) if MEMORY_SIGNALS.contains(&signal) => {
+            format!(": {name} process killed (signal {signal}), likely out of memory")
+        }
+        (Some(signal), None) => format!(": {name} process killed (signal {signal})"),
+        (None, None) => String::new(),
+    }
 }
 
 /// The tail of what the driver said, stderr first, for the one line the report
@@ -482,7 +530,9 @@ async fn drive_one<F: Fixture>(
         }
     });
 
-    let Browser { webdriver, driver } = browser;
+    let Browser {
+        webdriver, driver, ..
+    } = browser;
 
     let waiting = driver.waiting.clone();
 
